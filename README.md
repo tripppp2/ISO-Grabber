@@ -13,7 +13,7 @@ python iso_grabber.py
 Or grab `ISOGrabber.exe` from the [latest release](../../releases/latest).
 
 ## Build the exe
-Double-click `build_exe.bat` (needs Python), or push a tag like `v1.0.0` and the GitHub Action builds and attaches it to a release.
+Double-click `build_exe.bat` (needs Python),and a new folder called "dist" will appear and the exe will be in it.Or just run the .py file,both work.
 
 ## Notes
 Windows ISOs come from Microsoft's own pages. Modified Windows entries link to builders that work from your own official ISO. No pirated software is fetched. Not affiliated with any listed project.
