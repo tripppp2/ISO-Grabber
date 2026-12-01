@@ -4,12 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ISO Grabber – one launcher for official OS images</title>
+<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiPjxkZWZzPjxsaW5lYXJHcmFkaWVudCBpZD0iYiIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzZjOGNmZiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzJiMmQ3YSIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJkIiB4MT0iMCIgeTE9IjAiIHgyPSIwIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZmIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZGZlNWZmIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3Qgd2lkdGg9IjEwMjQiIGhlaWdodD0iMTAyNCIgcng9IjIzMCIgZmlsbD0idXJsKCNiKSIvPjxjaXJjbGUgY3g9IjUxMiIgY3k9IjUxMiIgcj0iMzMwIiBmaWxsPSJ1cmwoI2QpIi8+PGNpcmNsZSBjeD0iNTEyIiBjeT0iNTEyIiByPSIyNTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2M5ZDNmZiIgc3Ryb2tlLXdpZHRoPSIxMiIvPjxwYXRoIGQ9Ik00ODAgMzE4SDU0NFY1MDhINjUyTDUxMiA2NzIgMzcyIDUwOEg0ODBaIiBmaWxsPSIjNGM2ZmZmIiBzdHJva2U9IiM0YzZmZmYiIHN0cm9rZS13aWR0aD0iMzYiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4=">
+<link rel="apple-touch-icon" href="icon.png">
 <meta name="description" content="A tiny launcher that finds and downloads official operating system ISOs, verifies checksums, and points you to the right place for the rest.">
 <style>
 :root{--bg:#f6f7fb;--card:#fff;--line:#e2e6f0;--tx:#161a26;--mut:#5d6679;--ac:#4c6fff;--glow:#dfe6ff}
 :root:not([data-theme="light"]){color-scheme:light dark}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0b0d12;--card:#141824;--line:#232a3b;--tx:#e8ecf5;--mut:#8b95ab;--ac:#6c8cff;--glow:#1b2447}}
-:root[data-theme="dark"]{--bg:#0b0d12;--card:#141824;--line:#232a3b;--tx:#e8ecf5;--mut:#8b95ab;--ac:#6c8cff;--glow:#1b2447}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#04060c;--card:#0a0f1e;--line:#17224a;--tx:#e9efff;--mut:#8a97b8;--ac:#3d7bff;--glow:#0b1e5c}}
+:root[data-theme="dark"]{--bg:#04060c;--card:#0a0f1e;--line:#17224a;--tx:#e9efff;--mut:#8a97b8;--ac:#3d7bff;--glow:#0b1e5c}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
 body{margin:0;background:radial-gradient(1000px 500px at 15% -10%,var(--glow),transparent),var(--bg);color:var(--tx);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -19,6 +21,7 @@ a{color:var(--ac)}
 nav{display:flex;align-items:center;gap:20px;padding:20px 0}
 nav b{font-size:18px;margin-right:auto}nav b span{color:var(--ac)}
 nav a{color:var(--mut);text-decoration:none;font-size:14px}nav a:hover{color:var(--tx)}
+.tbtn{background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:6px 12px;font:inherit;font-size:14px;cursor:pointer}
 .hero{text-align:center;padding:56px 0 36px}
 .hero h1{font-size:clamp(34px,6vw,56px);line-height:1.1;margin:0 0 16px;letter-spacing:-.5px}
 .hero h1 span{color:var(--ac)}
@@ -49,23 +52,23 @@ code{background:var(--glow);padding:2px 7px;border-radius:6px;font-size:14px}
 .note{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--ac);border-radius:12px;padding:16px 20px;color:var(--mut)}
 .note b{color:var(--tx)}
 footer{border-top:1px solid var(--line);padding:26px 0 40px;color:var(--mut);font-size:14px;text-align:center}
-</style>
+#mp{position:fixed;right:16px;bottom:16px;z-index:6;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px;box-shadow:0 10px 40px #0006;max-width:calc(100vw - 32px)}#mp{min-width:300px}.mrow{display:flex;gap:10px;align-items:center;padding:8px 4px 2px;font-size:12px;color:var(--mut)}.mrow input{flex:1;accent-color:var(--ac)}#mnote{display:block;color:var(--mut);font-size:12px;padding:0 4px}</style>
 </head>
 <body>
 <div class="wrap">
   <nav>
-    <b>ISO <span>Grabber</span></b>
+    <b><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiPjxkZWZzPjxsaW5lYXJHcmFkaWVudCBpZD0iYiIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzZjOGNmZiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzJiMmQ3YSIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJkIiB4MT0iMCIgeTE9IjAiIHgyPSIwIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZmIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZGZlNWZmIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3Qgd2lkdGg9IjEwMjQiIGhlaWdodD0iMTAyNCIgcng9IjIzMCIgZmlsbD0idXJsKCNiKSIvPjxjaXJjbGUgY3g9IjUxMiIgY3k9IjUxMiIgcj0iMzMwIiBmaWxsPSJ1cmwoI2QpIi8+PGNpcmNsZSBjeD0iNTEyIiBjeT0iNTEyIiByPSIyNTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2M5ZDNmZiIgc3Ryb2tlLXdpZHRoPSIxMiIvPjxwYXRoIGQ9Ik00ODAgMzE4SDU0NFY1MDhINjUyTDUxMiA2NzIgMzcyIDUwOEg0ODBaIiBmaWxsPSIjNGM2ZmZmIiBzdHJva2U9IiM0YzZmZmYiIHN0cm9rZS13aWR0aD0iMzYiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4=" width="30" height="30" alt="" style="vertical-align:-7px;margin-right:9px">ISO <span>Grabber</span></b>
     <a href="#features">Features</a><a href="#start">Get started</a><a href="#legal">Good to know</a>
-    <a class="gh" href="#" hidden>GitHub</a>
+    <a class="gh" href="#" hidden>GitHub</a><button class="tbtn" id="music">♪ Play music</button><button class="tbtn" id="theme"></button>
   </nav>
 
   <header class="hero">
     <h1>Every OS image,<br><span>one tidy launcher.</span></h1>
-    <p>Find and download official operating system ISOs, from Arch to Windows, with checksum verification and a download folder you choose.</p>
+    <p>Find and download official operating system ISOs, from Arch to Windows, with checksum verification and a download folder you choose. Windows app available now; macOS and Linux can run the Python version.</p>
     <a class="btn dl" href="iso-grabber.zip" download>Download (.zip)</a>
     <a class="btn g" href="#start">How to run it</a>
     <a class="btn g gh" href="#" hidden>View on GitHub</a>
-    <a class="btn g rel" href="#" hidden>Download .exe</a>
+    <a class="btn g rel-win" href="#" hidden>Windows .exe</a>
 
     <div class="mock" aria-hidden="true">
       <div class="bar"><i></i><i></i><i></i></div>
@@ -92,6 +95,7 @@ footer{border-top:1px solid var(--line);padding:26px 0 40px;color:var(--mut);fon
       <div class="f"><h3>Icons and screenshots</h3><p>See each OS’s logo and what it looks like in use before you commit to a multi-gigabyte download.</p></div>
       <div class="f"><h3>You pick the folder</h3><p>Choose where files are saved with a Browse button. Your choice is remembered.</p></div>
       <div class="f"><h3>Retro OSes</h3><p>Browse freely licensed older systems on the Internet Archive: FreeDOS, Slackware, old Debian, Minix, Plan 9 and others.</p></div>
+      <div class="f"><h3>Light and dark themes</h3><p>Switch between a clean light mode and a black-and-blue dark mode. Your choice is remembered.</p></div>
       <div class="f"><h3>Modified Windows, the right way</h3><p>Links to Tiny11 and Nano11 builders, AtlasOS, LTSC evaluation and Rufus, tools that work from your own official Windows ISO.</p></div>
     </div>
   </section>
@@ -100,9 +104,9 @@ footer{border-top:1px solid var(--line);padding:26px 0 40px;color:var(--mut);fon
     <h2>Get started</h2>
     <p class="sub">Pick whichever is easier for you.</p>
     <ol class="steps">
-      <li><b>Download and unzip.</b> Press <a href="iso-grabber.zip" download>Download (.zip)</a>. It contains the app (<code>iso_grabber.py</code>), a one-click builder (<code>build_exe.bat</code>) and a short readme.</li>
-      <li><b>Make the exe.</b> With Python 3.8+ installed, double-click <code>build_exe.bat</code>. Your app appears at <code>dist\ISOGrabber.exe</code>.</li>
-      <li><b>Or just run it.</b> Skip the exe and run <code>python iso_grabber.py</code>. Your browser opens with the launcher. No extra packages needed.</li>
+      <li><b>Download and unzip.</b> Press <a href="iso-grabber.zip" download>Download (.zip)</a>. It has the app (<code>iso_grabber.py</code>), build scripts for every OS and a short readme.</li>
+      <li><b>Run it.</b> Open a terminal in the folder and run <code>python iso_grabber.py</code> (<code>python3</code> on macOS and Linux). Your browser opens with the launcher. No extra packages needed.</li>
+      <li><b>Or make a standalone app.</b> Windows: double-click <code>build_exe.bat</code>. macOS and Linux: run <code>bash build_unix.sh</code>. The result lands in the <code>dist</code> folder.</li>
     </ol>
   </section>
 
@@ -116,9 +120,18 @@ footer{border-top:1px solid var(--line);padding:26px 0 40px;color:var(--mut);fon
 
   <footer>
     <div>ISO Grabber · open source · logos and screenshots belong to their respective projects</div>
+    <div style="margin-top:6px">Music: “Foggy Day” by <a href="https://pixabay.com/music/beats-foggy-day-261590/" target="_blank" rel="noopener">VirtueXII</a> (Pixabay Content License)</div>
   </footer>
 </div>
 <script>
+(function () {
+  var b = document.getElementById("theme"), r = document.documentElement;
+  function cur() { return r.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); }
+  function paint() { b.textContent = cur() === "dark" ? "Light mode" : "Dark mode"; }
+  try { var s = localStorage.theme; if (s) r.dataset.theme = s; } catch (e) {}
+  b.onclick = function () { var t = cur() === "dark" ? "light" : "dark"; r.dataset.theme = t; try { localStorage.theme = t; } catch (e) {} paint(); };
+  paint();
+})();
 // Optional settings. On GitHub Pages the repo is detected automatically.
 var GITHUB = "";  // e.g. "yourname/iso-grabber" (only needed on other hosts, like Vercel)
 var EXE = "";     // e.g. "ISOGrabber.exe" uploaded next to index.html
@@ -130,10 +143,32 @@ var EXE = "";     // e.g. "ISOGrabber.exe" uploaded next to index.html
   if (GITHUB) {
     var base = "https://github.com/" + GITHUB;
     document.querySelectorAll(".gh").forEach(function (a) { a.href = base; a.hidden = false; });
-    document.querySelectorAll(".rel").forEach(function (a) { a.href = base + "/releases/latest"; a.hidden = false; });
+    var dl = base + "/releases/latest/download/";
+    [["rel-win", "ISOGrabber-windows.exe"]].forEach(function (x) {
+      document.querySelectorAll("." + x[0]).forEach(function (a) { a.href = dl + x[1]; a.hidden = false; });
+    });
   }
   if (EXE) document.querySelectorAll(".dl").forEach(function (a) { a.href = EXE; a.textContent = "Download for Windows"; });
 })();
+</script>
+<div id="mp" style="display:none"><div class="mrow"><b id="mname">♪ No track loaded</b></div><div class="mrow"><span>Volume</span><input id="vol" type="range" min="0" max="100"><button class="g tbtn" id="mpick" style="padding:4px 10px;font-size:12px">Choose file…</button></div><input id="mfile" type="file" accept="audio/*" hidden><small id="mnote"></small><audio id="au" loop preload="none"></audio></div>
+<script>
+// ---- background music: your own audio file (played locally, never uploaded) ----
+var MUSIC_URL="music.mp3",au=document.getElementById('au'),mpOn=false,loaded=false,g=function(i){return document.getElementById(i)};
+function mvol(){var v=40;try{v=+(localStorage.vol||40)}catch(e){}return v}
+function setMB(){g('music').textContent=mpOn?'\u266A Pause music':'\u266A Play music'}
+function setSrc(url,name){au.src=url;loaded=true;g('mname').textContent='\u266A '+name;g('mnote').textContent=''}
+function play(){au.volume=mvol()/100;au.play().catch(function(){g('mnote').textContent="Couldn't start playback. Try Choose file."})}
+async function autoload(){try{var r=await fetch(MUSIC_URL);var t=r.headers.get('content-type')||'';if(r.ok&&/audio|octet|ogg|mpeg|mp4|wav/.test(t)){setSrc(URL.createObjectURL(await r.blob()),'music file');return true}}catch(e){}return false}
+async function music(){var p=g('mp');
+  if(mpOn){mpOn=false;au.pause();p.style.display='none';setMB();return}
+  mpOn=true;p.style.display='block';setMB();
+  if(!loaded&&!(await autoload())){g('mnote').textContent='Pick an audio file from your computer (it stays on your device).';g('mfile').click();return}
+  play()}
+g('mfile').onchange=function(){var f=this.files[0];if(!f)return;setSrc(URL.createObjectURL(f),f.name);if(mpOn)play()};
+g('mpick').onclick=function(){g('mfile').click()};
+g('music').onclick=music;g('vol').value=mvol();
+g('vol').oninput=function(){try{localStorage.vol=this.value}catch(e){}au.volume=this.value/100};
 </script>
 </body>
 </html>

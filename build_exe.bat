@@ -11,7 +11,9 @@ if not defined PY goto nopython
 
 echo Using: %PY%
 %PY% -m pip install --upgrade pyinstaller || goto fail
-%PY% -m PyInstaller --onefile --noconsole --name ISOGrabber iso_grabber.py || goto fail
+set DATA=
+if exist music.mp3 set DATA=--add-data "music.mp3;."
+%PY% -m PyInstaller --onefile --noconsole --icon icon.ico %DATA% --name ISOGrabber iso_grabber.py || goto fail
 if not exist dist\ISOGrabber.exe goto fail
 
 echo.

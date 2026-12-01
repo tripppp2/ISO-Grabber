@@ -63,6 +63,22 @@ CATALOG = [
       type="page", url="https://nixos.org/download/"),
     E("elementary", "Linux", "elementary OS", "elementary", "Elementary_OS", "Clean, Mac-like Linux desktop.",
       type="page", url="https://elementary.io"),
+    E("pearos", "Linux", "pearOS", None, "PearOS", "macOS-styled Arch + KDE desktop. Young project: its installer wipes a whole drive.",
+      type="page", url="https://pearos.xyz"),
+    E("void", "Linux", "Void Linux", "voidlinux", "Void_Linux", "Independent, rolling, runit-based (no systemd).",
+      type="page", url="https://voidlinux.org/download/"),
+    E("tinycore", "Linux", "Tiny Core Linux", None, "Tiny_Core_Linux", "Minimal Linux (around 20 MB) that runs from RAM.",
+      type="page", url="http://www.tinycorelinux.net/downloads.html"),
+    E("linuxlite", "Linux", "Linux Lite", None, "Linux_Lite", "Beginner-friendly, lightweight Xfce distro for older PCs.",
+      type="page", url="https://www.linuxliteos.com/download.php"),
+    E("astra", "Linux", "Astra Linux", None, "Astra_Linux", "Russian Debian-based OS. Common Edition is free for personal, non-commercial use; the site is mostly Russian.",
+      type="page", url="https://astralinux.ru/products/astra-linux-common-edition/"),
+    E("bazzite", "Gaming", "Bazzite", None, "Bazzite", "Immutable, Fedora-based, SteamOS-like gaming OS for PCs and handhelds.",
+      type="page", url="https://bazzite.gg"),
+    E("nobara", "Gaming", "Nobara", None, "Nobara_Project", "Fedora tuned for gaming and content creation.",
+      type="page", url="https://nobaraproject.org/download-nobara/"),
+    E("steamos", "Gaming", "SteamOS", "steam", "SteamOS", "Valve's Arch-based OS. The official image is the Steam Deck / AMD handheld recovery image, not a general PC installer.",
+      type="page", url="https://store.steampowered.com/steamos/download/"),
     E("ubuntu-srv", "Server / BSD", "Ubuntu Server 24.04", "ubuntu", "Ubuntu_(operating_system)", "Popular server Linux.",
       url="https://releases.ubuntu.com/24.04/", rx=r"ubuntu-24\.04[\d.]*-live-server-amd64\.iso", sums="SHA256SUMS"),
     E("alpine", "Server / BSD", "Alpine Linux", "alpinelinux", "Alpine_Linux", "Tiny, secure, container-friendly.",
@@ -161,6 +177,25 @@ def download(jid, url, path, algo, want):
 
 
 def pick_folder():
+    import shutil
+    env = dict(os.environ)  # frozen Linux builds must not leak their bundled libs into system dialogs
+    if getattr(sys, "frozen", False):
+        if "LD_LIBRARY_PATH_ORIG" in env:
+            env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+    try:
+        if sys.platform == "darwin":  # native macOS dialog (Tk must not run off the main thread there)
+            r = subprocess.run(["osascript", "-e", 'POSIX path of (choose folder with prompt "Save ISOs to...")'],
+                               capture_output=True, text=True)
+            return r.stdout.strip()
+        if sys.platform.startswith("linux"):
+            for cmd in (["zenity", "--file-selection", "--directory"],
+                        ["kdialog", "--getexistingdirectory", os.path.expanduser("~")]):
+                if shutil.which(cmd[0]):
+                    return subprocess.run(cmd, capture_output=True, text=True, env=env).stdout.strip()
+    except Exception:
+        pass
     if getattr(sys, "frozen", False):  # packaged exe: sys.executable is not Python
         import tkinter as t, tkinter.filedialog as f
         r = t.Tk()
@@ -194,6 +229,18 @@ class H(BaseHTTPRequestHandler):
                 return self.out(PAGE.encode(), ctype="text/html; charset=utf-8")
             if u.path == "/api/catalog":
                 return self.out({"catalog": CATALOG, "dest": os.path.join(os.path.expanduser("~"), "Downloads")})
+            if u.path == "/music":  # music.mp3 next to the app, or bundled inside the exe
+                dirs = [os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))]
+                if getattr(sys, "_MEIPASS", None):
+                    dirs.append(sys._MEIPASS)
+                for d in dirs:
+                    for n, ct in (("music.mp3", "audio/mpeg"), ("music.m4a", "audio/mp4"),
+                                  ("music.ogg", "audio/ogg"), ("music.wav", "audio/wav")):
+                        fp = os.path.join(d, n)
+                        if os.path.isfile(fp):
+                            with open(fp, "rb") as f:
+                                return self.out(f.read(), ctype=ct)
+                return self.out({}, 404)
             if u.path == "/api/jobs":
                 LAST[0] = time.time()
                 return self.out(JOBS)
@@ -239,10 +286,11 @@ class H(BaseHTTPRequestHandler):
             self.out({"error": str(ex)}, 500)
 
 
-PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ISO Grabber</title><style>
-:root{--bg:#0b0d12;--card:#141824;--line:#232a3b;--tx:#e8ecf5;--mut:#8b95ab;--ac:#6c8cff}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(1100px 500px at 10% -10%,#1b2447,transparent),var(--bg);color:var(--tx);font:15px system-ui,sans-serif;padding-bottom:110px}
+PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><script>document.documentElement.dataset.theme=localStorage.theme||(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark")</script>
+<title>ISO Grabber</title><link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiPjxkZWZzPjxsaW5lYXJHcmFkaWVudCBpZD0iYiIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzZjOGNmZiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzJiMmQ3YSIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJkIiB4MT0iMCIgeTE9IjAiIHgyPSIwIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZmIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZGZlNWZmIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3Qgd2lkdGg9IjEwMjQiIGhlaWdodD0iMTAyNCIgcng9IjIzMCIgZmlsbD0idXJsKCNiKSIvPjxjaXJjbGUgY3g9IjUxMiIgY3k9IjUxMiIgcj0iMzMwIiBmaWxsPSJ1cmwoI2QpIi8+PGNpcmNsZSBjeD0iNTEyIiBjeT0iNTEyIiByPSIyNTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2M5ZDNmZiIgc3Ryb2tlLXdpZHRoPSIxMiIvPjxwYXRoIGQ9Ik00ODAgMzE4SDU0NFY1MDhINjUyTDUxMiA2NzIgMzcyIDUwOEg0ODBaIiBmaWxsPSIjNGM2ZmZmIiBzdHJva2U9IiM0YzZmZmYiIHN0cm9rZS13aWR0aD0iMzYiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4="><style>
+:root,[data-theme=dark]{color-scheme:dark;--bg:#04060c;--card:#0a0f1e;--line:#17224a;--tx:#e9efff;--mut:#8a97b8;--ac:#3d7bff;--glow:#0b1e5c;--tile:#101a3a;--hov:#0f1733;--bar:#060a16ee;--shade:#000c}
+[data-theme=light]{color-scheme:light;--bg:#f3f6fc;--card:#fff;--line:#dbe2f1;--tx:#111830;--mut:#5a6682;--ac:#2f62ff;--glow:#d8e4ff;--tile:#e6edff;--hov:#eef2fc;--bar:#ffffffee;--shade:#0008}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(1100px 500px at 10% -10%,var(--glow),transparent),var(--bg);color:var(--tx);font:15px system-ui,sans-serif;padding-bottom:110px}
 header{display:flex;gap:16px;align-items:center;flex-wrap:wrap;padding:18px 28px;border-bottom:1px solid var(--line)}
 h1{font-size:20px;margin:0 auto 0 0;letter-spacing:.3px}h1 span{color:var(--ac)}
 .dest{display:flex;gap:8px;align-items:center;color:var(--mut)}
@@ -254,30 +302,31 @@ button.g{background:var(--card);border:1px solid var(--line)}button:hover,.btn:h
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:16px;padding:20px 28px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;display:flex;flex-direction:column;gap:10px;cursor:pointer;transition:.15s}
 .card:hover{transform:translateY(-3px);border-color:var(--ac)}small,.mut{color:var(--mut);font-size:12px}
-.ico{width:48px;height:48px;border-radius:12px;background:#222b48;display:grid;place-items:center;font-weight:700;font-size:22px;flex:none}.ico img{width:28px;height:28px}
-#m{position:fixed;inset:0;background:#000b;display:none;place-items:center;z-index:5}
+.ico{width:48px;height:48px;border-radius:12px;background:var(--tile);display:grid;place-items:center;font-weight:700;font-size:22px;flex:none}.ico img{width:28px;height:28px}
+#m{position:fixed;inset:0;background:var(--shade);display:none;place-items:center;z-index:5}
 .m{background:var(--card);border:1px solid var(--line);width:min(840px,94%);max-height:88vh;overflow:auto;border-radius:20px;padding:24px;display:flex;flex-direction:column;gap:14px}
 .top{display:flex;gap:14px;align-items:center}.top h2{margin:0}.x{margin-left:auto;background:none;font-size:26px;padding:0 8px}
 .shots{display:flex;gap:10px;overflow-x:auto}.shots img{height:160px;border-radius:10px;border:1px solid var(--line)}
 .list{max-height:200px;overflow:auto;border:1px solid var(--line);border-radius:12px}
-.row{display:flex;justify-content:space-between;gap:10px;padding:9px 12px;border-bottom:1px solid var(--line);cursor:pointer}.row:hover{background:#1b2133}
-#jobs{position:fixed;left:0;right:0;bottom:0;background:#0e1220ee;border-top:1px solid var(--line);padding:8px 28px;display:flex;flex-direction:column;gap:6px;backdrop-filter:blur(8px)}
+.row{display:flex;justify-content:space-between;gap:10px;padding:9px 12px;border-bottom:1px solid var(--line);cursor:pointer}.row:hover{background:var(--hov)}
+#jobs{position:fixed;left:0;right:0;bottom:0;background:var(--bar);border-top:1px solid var(--line);padding:8px 28px;display:flex;flex-direction:column;gap:6px;backdrop-filter:blur(8px)}
 .job{display:grid;grid-template-columns:240px 1fr 2fr;gap:12px;align-items:center}.pb{height:6px;background:var(--line);border-radius:4px}.pb i{display:block;height:100%;background:var(--ac);border-radius:4px}
-</style>
-<header><h1>ISO <span>Grabber</span></h1>
-<div class="dest">Save to<input id="dest"><button class="g" id="pick">Browse…</button></div></header>
+#mp{position:fixed;right:16px;bottom:90px;z-index:6;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px;box-shadow:0 10px 40px #0006;max-width:calc(100vw - 32px)}#mp{min-width:300px}.mrow{display:flex;gap:10px;align-items:center;padding:8px 4px 2px;font-size:12px;color:var(--mut)}.mrow input{flex:1;accent-color:var(--ac)}#mnote{display:block;color:var(--mut);font-size:12px;padding:0 4px}</style>
+<header><h1><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiPjxkZWZzPjxsaW5lYXJHcmFkaWVudCBpZD0iYiIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzZjOGNmZiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzJiMmQ3YSIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJkIiB4MT0iMCIgeTE9IjAiIHgyPSIwIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZmIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZGZlNWZmIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3Qgd2lkdGg9IjEwMjQiIGhlaWdodD0iMTAyNCIgcng9IjIzMCIgZmlsbD0idXJsKCNiKSIvPjxjaXJjbGUgY3g9IjUxMiIgY3k9IjUxMiIgcj0iMzMwIiBmaWxsPSJ1cmwoI2QpIi8+PGNpcmNsZSBjeD0iNTEyIiBjeT0iNTEyIiByPSIyNTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2M5ZDNmZiIgc3Ryb2tlLXdpZHRoPSIxMiIvPjxwYXRoIGQ9Ik00ODAgMzE4SDU0NFY1MDhINjUyTDUxMiA2NzIgMzcyIDUwOEg0ODBaIiBmaWxsPSIjNGM2ZmZmIiBzdHJva2U9IiM0YzZmZmYiIHN0cm9rZS13aWR0aD0iMzYiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4=" width="30" height="30" alt="" style="vertical-align:-7px;margin-right:9px">ISO <span>Grabber</span></h1>
+<div class="dest">Save to<input id="dest"><button class="g" id="pick">Browse…</button></div><button class="g" id="music">♪ Play music</button><button class="g" id="theme"></button></header>
 <div id="tabs"></div><div class="grid" id="grid"></div>
-<div id="m" onclick="if(event.target==this)closeM()"><div class="m" id="mc"></div></div><div id="jobs"></div>
+<div id="m" onclick="if(event.target==this)closeM()"><div class="m" id="mc"></div></div><div id="jobs"></div><div id="mp" style="display:none"><div class="mrow"><b id="mname">♪ No track loaded</b></div><div class="mrow"><span>Volume</span><input id="vol" type="range" min="0" max="100"><button class="g tbtn" id="mpick" style="padding:4px 10px;font-size:12px">Choose file…</button></div><input id="mfile" type="file" accept="audio/*" hidden><small id="mnote"></small><audio id="au" loop preload="none"></audio></div>
 <script>
 const $=s=>document.querySelector(s),api=(p,o)=>fetch(p,o).then(r=>r.json()),H={'X-ISO':'1','Content-Type':'application/json'};
-const CATS=['All','Linux','Security','Server / BSD','Windows','Modified','Retro (IA)'];
+const CATS=['All','Linux','Gaming','Security','Server / BSD','Windows','Modified','Retro (IA)'];
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let D,cat='All',cur,F=[],ident='';
-const ico=e=>`<div class="ico">${e.icon?`<img src="https://cdn.simpleicons.org/${e.icon}/white" alt="" onerror="this.parentNode.textContent='${e.name[0]}'">`:e.name[0]}</div>`;
+let D,cat='All',cur,F=[],ident='',theme=localStorage.theme||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');
+const ico=e=>`<div class="ico">${e.icon?`<img src="https://cdn.simpleicons.org/${e.icon}${theme=='dark'?'/white':''}" alt="" onerror="this.parentNode.textContent='${e.name[0]}'">`:e.name[0]}</div>`;
 async function init(){D=await api('/api/catalog');$('#dest').value=localStorage.dest||D.dest;
  $('#dest').onchange=()=>localStorage.dest=$('#dest').value;
  $('#pick').onclick=async()=>{const r=await api('/api/pick',{headers:H});if(r.path){$('#dest').value=r.path;localStorage.dest=r.path;if(cur)acts()}};
- render();setInterval(poll,800)}
+ $('#theme').onclick=()=>setTheme(theme=='dark'?'light':'dark');setTheme(theme);setInterval(poll,800)}
+function setTheme(t){theme=t;localStorage.theme=t;document.documentElement.dataset.theme=t;$('#theme').textContent=t=='dark'?'Light mode':'Dark mode';if(D){render();if(cur&&$('.top .ico'))$('.top .ico').outerHTML=ico(cur)}}
 function render(){$('#tabs').innerHTML=CATS.map(c=>`<button class="tab ${c==cat?'on':''}" onclick="cat='${c}';render()">${c}</button>`).join('');
  $('#grid').innerHTML=D.catalog.filter(e=>cat=='All'||e.cat==cat).map(e=>`<div class="card" onclick="show('${e.id}')">${ico(e)}<b>${e.name}</b><small>${e.cat}</small></div>`).join('')}
 function closeM(){$('#m').style.display='none';cur=null}
@@ -301,6 +350,22 @@ async function iaFiles(id){ident=id;$('#files').textContent='Loading…';const r
  $('#files').innerHTML=r.error?esc(r.error):F.length?`<div class="list">${F.map((f,i)=>`<div class="row" onclick="dl({ia:ident,name:F[${i}].name,md5:F[${i}].md5})">${esc(f.name)}<small>${(f.size>>20)} MB · download</small></div>`).join('')}</div>`:'No image files in this item.'}
 async function dl(b){b.dest=$('#dest').value;const r=await api('/api/dl',{method:'POST',headers:H,body:JSON.stringify(b)});if(r.error)alert(r.error);else closeM()}
 async function poll(){const j=await api('/api/jobs');$('#jobs').innerHTML=Object.values(j).slice(-3).map(x=>`<div class="job"><span>${esc(x.name)}</span><div class="pb"><i style="width:${x.total?x.done*100/x.total:0}%"></i></div><small>${esc(x.msg)}</small></div>`).join('')}
+// ---- background music: your own audio file (played locally, never uploaded) ----
+var MUSIC_URL="/music",au=document.getElementById('au'),mpOn=false,loaded=false,g=function(i){return document.getElementById(i)};
+function mvol(){var v=40;try{v=+(localStorage.vol||40)}catch(e){}return v}
+function setMB(){g('music').textContent=mpOn?'\u266A Pause music':'\u266A Play music'}
+function setSrc(url,name){au.src=url;loaded=true;g('mname').textContent='\u266A '+name;g('mnote').textContent=''}
+function play(){au.volume=mvol()/100;au.play().catch(function(){g('mnote').textContent="Couldn't start playback. Try Choose file."})}
+async function autoload(){try{var r=await fetch(MUSIC_URL);var t=r.headers.get('content-type')||'';if(r.ok&&/audio|octet|ogg|mpeg|mp4|wav/.test(t)){setSrc(URL.createObjectURL(await r.blob()),'music file');return true}}catch(e){}return false}
+async function music(){var p=g('mp');
+  if(mpOn){mpOn=false;au.pause();p.style.display='none';setMB();return}
+  mpOn=true;p.style.display='block';setMB();
+  if(!loaded&&!(await autoload())){g('mnote').textContent='Pick an audio file from your computer (it stays on your device).';g('mfile').click();return}
+  play()}
+g('mfile').onchange=function(){var f=this.files[0];if(!f)return;setSrc(URL.createObjectURL(f),f.name);if(mpOn)play()};
+g('mpick').onclick=function(){g('mfile').click()};
+g('music').onclick=music;g('vol').value=mvol();
+g('vol').oninput=function(){try{localStorage.vol=this.value}catch(e){}au.volume=this.value/100};
 init();
 </script></html>"""
 
