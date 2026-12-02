@@ -65,7 +65,8 @@ footer{border-top:1px solid var(--line);padding:26px 0 40px;color:var(--mut);fon
   <header class="hero">
     <h1>Every OS image,<br><span>one tidy launcher.</span></h1>
     <p>Find and download official operating system ISOs, from Arch to Windows, with checksum verification and a download folder you choose. Windows app available now; macOS and Linux can run the Python version.</p>
-    <a class="btn dl" href="iso-grabber.zip" download>Download (.zip)</a>
+    <a class="btn dl-win" href="ISOGrabber-windows.zip" download>Download for Windows</a>
+    <a class="btn dl-lin" href="ISOGrabber-linux.zip" download>Download for Linux</a>
     <a class="btn g" href="#start">How to run it</a>
     <a class="btn g gh" href="#" hidden>View on GitHub</a>
     <a class="btn g rel-win" href="#" hidden>Windows .exe</a>
@@ -91,10 +92,11 @@ footer{border-top:1px solid var(--line);padding:26px 0 40px;color:var(--mut);fon
     <p class="sub">Small, fast, and it only talks to official sources.</p>
     <div class="feat">
       <div class="f"><h3>Always the latest</h3><p>Reads official mirrors to find the newest ISO for Arch, Debian, Ubuntu, Alpine and more, so no hunting through folders.</p></div>
-      <div class="f"><h3>Verified downloads</h3><p>Every file is checked against the publisher’s SHA-256 (or Internet Archive MD5) so you know it arrived intact.</p></div>
+      <div class="f"><h3>Safe, resumable downloads</h3><p>Checks free disk space first, resumes after a dropped connection, and verifies every file against the publisher’s checksum. A button then shows it in your folder.</p></div>
       <div class="f"><h3>Icons and screenshots</h3><p>See each OS’s logo and what it looks like in use before you commit to a multi-gigabyte download.</p></div>
       <div class="f"><h3>You pick the folder</h3><p>Choose where files are saved with a Browse button. Your choice is remembered.</p></div>
       <div class="f"><h3>Retro OSes</h3><p>Browse freely licensed older systems on the Internet Archive: FreeDOS, Slackware, old Debian, Minix, Plan 9 and others.</p></div>
+      <div class="f"><h3>Search and editions</h3><p>Just start typing to find a distro. Pick the version or edition you want, like Ubuntu 26.04, 24.04 or 22.04, or Debian netinst, DVD or live.</p></div>
       <div class="f"><h3>Light and dark themes</h3><p>Switch between a clean light mode and a black-and-blue dark mode. Your choice is remembered.</p></div>
       <div class="f"><h3>Modified Windows, the right way</h3><p>Links to Tiny11 and Nano11 builders, AtlasOS, LTSC evaluation and Rufus, tools that work from your own official Windows ISO.</p></div>
     </div>
@@ -104,9 +106,9 @@ footer{border-top:1px solid var(--line);padding:26px 0 40px;color:var(--mut);fon
     <h2>Get started</h2>
     <p class="sub">Pick whichever is easier for you.</p>
     <ol class="steps">
-      <li><b>Download and unzip.</b> Press <a href="iso-grabber.zip" download>Download (.zip)</a>. It has the app (<code>iso_grabber.py</code>), build scripts for every OS and a short readme.</li>
-      <li><b>Run it.</b> Open a terminal in the folder and run <code>python iso_grabber.py</code> (<code>python3</code> on macOS and Linux). Your browser opens with the launcher. No extra packages needed.</li>
-      <li><b>Or make a standalone app.</b> Windows: double-click <code>build_exe.bat</code>. macOS and Linux: run <code>bash build_unix.sh</code>. The result lands in the <code>dist</code> folder.</li>
+      <li><b>Download and unzip.</b> Pick <a href="ISOGrabber-windows.zip" download>Windows</a> or <a href="ISOGrabber-linux.zip" download>Linux</a> above. Each zip has the app, the music, the icon, a launcher and a build script for that system.</li>
+      <li><b>Start it.</b> Windows: double-click <code>Start ISO Grabber.bat</code>. Linux: run <code>bash run.sh</code>. Both need Python 3.8+. Your browser opens with the launcher, no extra packages needed.</li>
+      <li><b>Or make a standalone app.</b> Windows: double-click <code>build_exe.bat</code>. Linux: run <code>bash build_linux.sh</code>. The result lands in the <code>dist</code> folder.</li>
     </ol>
   </section>
 
@@ -148,7 +150,7 @@ var EXE = "";     // e.g. "ISOGrabber.exe" uploaded next to index.html
       document.querySelectorAll("." + x[0]).forEach(function (a) { a.href = dl + x[1]; a.hidden = false; });
     });
   }
-  if (EXE) document.querySelectorAll(".dl").forEach(function (a) { a.href = EXE; a.textContent = "Download for Windows"; });
+  if (EXE) document.querySelectorAll(".dl-win").forEach(function (a) { a.href = EXE; a.textContent = "Download for Windows"; });
 })();
 </script>
 <div id="mp" style="display:none"><div class="mrow"><b id="mname">♪ No track loaded</b></div><div class="mrow"><span>Volume</span><input id="vol" type="range" min="0" max="100"><button class="g tbtn" id="mpick" style="padding:4px 10px;font-size:12px">Choose file…</button></div><input id="mfile" type="file" accept="audio/*" hidden><small id="mnote"></small><audio id="au" loop preload="none"></audio></div>
