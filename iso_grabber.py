@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""ISO Grabber v1.0.2 - run: python iso_grabber.py  (Python 3.8+, no packages needed)
+"""ISO Grabber v1.1.0 - run: python iso_grabber.py  (Python 3.8+, no packages needed)
 Opens a local launcher in your browser. Icons/screenshots load live from
 Simple Icons and Wikipedia; downloads come from official mirrors or Internet Archive."""
 import hashlib, http.client, json, os, re, shutil, subprocess, sys, threading, time, uuid, webbrowser
 import urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0.2"
+VERSION = "1.1.0"
 REPO = "tripppp2/ISO-Grabber"  # used by the update notice
 UA = {"User-Agent": f"iso-grabber/{VERSION}"}
 IA = "https://archive.org"
@@ -196,6 +196,187 @@ def resolve(e, v=0):
     return base + name, name, sha
 
 
+# ---------- per-user settings (survive restarts, whatever port the app uses) ----------
+def config_dir():
+    d = os.environ.get("ISOGRABBER_CONFIG_DIR")
+    if not d:
+        if sys.platform == "win32":
+            base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        elif sys.platform == "darwin":
+            base = os.path.expanduser("~/Library/Application Support")
+        else:
+            base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+        d = os.path.join(base, "ISOGrabber")
+    return d
+
+
+SLOCK = threading.Lock()
+
+
+def load_settings():
+    try:
+        with open(os.path.join(config_dir(), "settings.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_settings(upd, **trusted):
+    ok = {}
+    for k, v in upd.items():
+        isint = isinstance(v, int) and not isinstance(v, bool)
+        if k == "theme" and v in ("light", "dark"):
+            ok[k] = v
+        elif k == "dest" and isinstance(v, str) and len(v) < 1024:
+            ok[k] = v
+        elif k == "bg" and isinstance(v, str) and re.fullmatch(r"[a-z0-9-]{1,24}", v):
+            ok[k] = v
+        elif k in ("vol", "dim", "blur") and isint and 0 <= v <= 100:
+            ok[k] = v
+        elif k == "glass" and isinstance(v, bool):
+            ok[k] = v
+    with SLOCK:
+        cur = load_settings()
+        cur.update(ok)
+        cur.update(trusted)
+        os.makedirs(config_dir(), exist_ok=True)
+        tmp = os.path.join(config_dir(), "settings.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cur, f)
+        os.replace(tmp, os.path.join(config_dir(), "settings.json"))
+    return cur
+
+
+# ---------- custom background image (stored in the settings folder) ----------
+MIME = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp"}
+
+
+def img_ext(b):
+    if b[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if b[:4] == b"GIF8":
+        return "gif"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "webp"
+
+
+def bg_file():
+    for ext in MIME:
+        p = os.path.join(config_dir(), "background." + ext)
+        if os.path.isfile(p):
+            return p, ext
+    return None, None
+
+
+def clear_bg():
+    for ext in MIME:
+        p = os.path.join(config_dir(), "background." + ext)
+        if os.path.isfile(p):
+            os.remove(p)
+
+
+# ---------- find .iso files already on this computer ----------
+SKIP_ANY = {"node_modules", ".git", "__pycache__", "site-packages", "$recycle.bin", "system volume information",
+            "appdata", "lost+found", ".cache"}
+WIN_ROOT_SKIP = {"windows", "program files", "program files (x86)", "programdata", "$recycle.bin",
+                 "system volume information", "recovery", "$windows.~bt", "perflogs", "msocache"}
+SCANS, HASHES, FOUND = {}, {}, set()
+
+
+def win_drives():
+    import ctypes
+    out, mask = [], ctypes.windll.kernel32.GetLogicalDrives()
+    for i in range(26):
+        root = f"{chr(65 + i)}:\\"
+        if mask & (1 << i) and ctypes.windll.kernel32.GetDriveTypeW(root) in (2, 3):  # removable or fixed
+            out.append(root)
+    return out
+
+
+def scan_roots(mode, dest=None, folder=None):
+    """Return (folders to scan, apply Windows system-folder skips)."""
+    home, rs = os.path.expanduser("~"), False
+    if mode == "folder":
+        roots = [folder] if folder else []
+    elif mode == "full":
+        if sys.platform == "win32":
+            try:
+                roots, rs = win_drives(), True
+            except Exception:
+                roots = [home]
+        elif sys.platform == "darwin":
+            vols = os.listdir("/Volumes") if os.path.isdir("/Volumes") else []
+            roots = [home] + [v for v in (os.path.join("/Volumes", x) for x in vols) if not os.path.islink(v)]
+        else:
+            roots = [home, "/mnt", "/media", "/run/media", "/srv", "/opt", "/var/lib/libvirt", "/var/lib/vz"]
+    else:
+        names = ("Downloads", "Desktop", "Documents", "Videos", "Movies", "Public", "OneDrive")
+        roots = ([os.path.expanduser(dest)] if dest else []) + [os.path.join(home, n) for n in names]
+    out = []
+    for r in sorted({os.path.realpath(r) for r in roots}, key=len):
+        if os.path.isdir(r) and not any(r == o or r.startswith(o.rstrip(os.sep) + os.sep) for o in out):
+            out.append(r)
+    return out, rs
+
+
+def scan_worker(sid, roots, rs):
+    s = SCANS[sid]
+    try:
+        stack = [(r, 0) for r in reversed(roots)]
+        while stack and not s["cancel"]:
+            d, depth = stack.pop()
+            s["dirs"] += 1
+            if s["dirs"] % 40 == 0:
+                s["current"] = d
+            try:
+                it = os.scandir(d)
+            except OSError:
+                continue
+            with it:
+                for e in it:
+                    if s["cancel"]:
+                        break
+                    try:
+                        if e.is_symlink():
+                            continue
+                        low = e.name.lower()
+                        if e.is_dir(follow_symlinks=False):
+                            if low not in SKIP_ANY and not (rs and depth == 0 and low in WIN_ROOT_SKIP):
+                                stack.append((e.path, depth + 1))
+                        elif low.endswith(".iso") and e.is_file(follow_symlinks=False):
+                            st = e.stat(follow_symlinks=False)
+                            FOUND.add(e.path)
+                            s["found"].append(dict(path=e.path, name=e.name, size=st.st_size, mtime=int(st.st_mtime)))
+                            if len(s["found"]) >= 1000:
+                                s["capped"] = s["cancel"] = True
+                                break
+                    except OSError:
+                        continue
+    except Exception as ex:
+        s["error"] = str(ex)
+    finally:
+        s.update(running=False, current="")
+
+
+def hash_worker(hid, path):
+    h = HASHES[hid]
+    try:
+        h["total"] = os.path.getsize(path)
+        sha = hashlib.sha256()
+        with open(path, "rb") as f:
+            while chunk := f.read(1 << 20):
+                sha.update(chunk)
+                h["done"] += len(chunk)
+        h["sha256"] = sha.hexdigest()
+    except Exception as ex:
+        h["error"] = str(ex)
+    finally:
+        h["running"] = False
+
+
 class NoSpace(Exception):
     pass
 
@@ -350,7 +531,7 @@ class H(BaseHTTPRequestHandler):
                 return self.out(PAGE.encode(), ctype="text/html; charset=utf-8")
             if u.path == "/api/catalog":
                 return self.out({"catalog": CATALOG, "dest": os.path.join(os.path.expanduser("~"), "Downloads"),
-                                 "version": VERSION, "repo": REPO})
+                                 "version": VERSION, "repo": REPO, "settings": load_settings()})
             if u.path == "/music":  # music.mp3 next to the app, or bundled inside the exe
                 dirs = [os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))]
                 if getattr(sys, "_MEIPASS", None):
@@ -363,6 +544,19 @@ class H(BaseHTTPRequestHandler):
                             with open(fp, "rb") as f:
                                 return self.out(f.read(), ctype=ct)
                 return self.out({}, 404)
+            if u.path == "/bg":
+                p, ext = bg_file()
+                if not p:
+                    return self.out({}, 404)
+                with open(p, "rb") as f:
+                    return self.out(f.read(), ctype=MIME[ext])
+            if u.path == "/api/scan":
+                s = SCANS[q["id"][0]]
+                since = int(q.get("since", ["0"])[0])
+                return self.out({"running": s["running"], "dirs": s["dirs"], "current": s["current"], "capped": s["capped"],
+                                 "error": s["error"], "found": s["found"][since:]})
+            if u.path == "/api/hash":
+                return self.out(HASHES[q["id"][0]])
             if u.path == "/api/jobs":
                 LAST[0] = time.time()
                 return self.out(JOBS)
@@ -387,9 +581,54 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if self.headers.get("X-ISO") != "1" or self.path not in ("/api/dl", "/api/retry", "/api/open"):
+            posts = ("/api/dl", "/api/retry", "/api/open", "/api/settings", "/api/bg", "/api/bg/clear",
+                     "/api/scan", "/api/scan/cancel", "/api/reveal", "/api/hash")
+            if self.headers.get("X-ISO") != "1" or self.path not in posts:
                 return self.out({}, 403)
-            b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > 16 << 20:
+                return self.out({"error": "That file is too large."}, 413)
+            raw = self.rfile.read(n)
+            if self.path == "/api/bg":
+                ext = img_ext(raw)
+                if not ext:
+                    return self.out({"error": "That doesn't look like a JPG, PNG, WebP or GIF image."}, 400)
+                os.makedirs(config_dir(), exist_ok=True)
+                clear_bg()
+                with open(os.path.join(config_dir(), "background." + ext), "wb") as f:
+                    f.write(raw)
+                return self.out({"settings": save_settings({"bg": "custom"}, bgv=int(time.time()))})
+            b = json.loads(raw or b"{}")
+            if self.path == "/api/bg/clear":
+                clear_bg()
+                return self.out({"settings": save_settings({"bg": "default"})})
+            if self.path == "/api/settings":
+                return self.out({"settings": save_settings(b)})
+            if self.path == "/api/scan":
+                roots, rs = scan_roots(b.get("mode"), b.get("dest"), b.get("path"))
+                if not roots:
+                    return self.out({"error": "No folders to scan."}, 400)
+                for s in SCANS.values():
+                    s["cancel"] = True
+                sid = uuid.uuid4().hex[:8]
+                SCANS[sid] = dict(found=[], dirs=0, current="", running=True, cancel=False, capped=False, error=None)
+                threading.Thread(target=scan_worker, args=(sid, roots, rs), daemon=True).start()
+                return self.out({"scan": sid})
+            if self.path == "/api/scan/cancel":
+                if b.get("id") in SCANS:
+                    SCANS[b["id"]]["cancel"] = True
+                return self.out({"ok": True})
+            if self.path in ("/api/reveal", "/api/hash"):
+                p = b.get("path")
+                if p not in FOUND or not os.path.isfile(p):  # only files the scan found
+                    return self.out({"error": "File not found."}, 404)
+                if self.path == "/api/reveal":
+                    reveal(p)
+                    return self.out({"ok": True})
+                hid = uuid.uuid4().hex[:8]
+                HASHES[hid] = dict(done=0, total=0, running=True, sha256=None, error=None)
+                threading.Thread(target=hash_worker, args=(hid, p), daemon=True).start()
+                return self.out({"hash": hid})
             if self.path == "/api/retry":
                 j = JOBS[b["job"]]
                 if j.get("run") or j.get("status") not in ("failed", "bad"):
@@ -455,28 +694,101 @@ button.g{background:var(--card);color:var(--tx);border:1px solid var(--line)}but
 #upd{display:flex;gap:14px;align-items:center;padding:10px 28px;background:var(--ac);color:#fff}#upd a{color:#fff;font-weight:600}#upd button{margin-left:auto;background:none;padding:0 6px;font-size:20px}
 select{background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:9px 12px;font:inherit}
 .job button{padding:4px 12px;font-size:12px}.job.failed .pb i,.job.bad .pb i{background:#e5484d}.job.ok .pb i,.job.saved .pb i{background:#2fb344}
+[data-theme=dark]{--gbg:rgba(16,24,52,.42);--gline:rgba(255,255,255,.16)}
+[data-theme=light]{--gbg:rgba(255,255,255,.5);--gline:rgba(255,255,255,.75)}
+#bg{position:fixed;inset:-30px;z-index:-1;background-size:cover;background-position:center;pointer-events:none;display:none}
+#bgdim{position:fixed;inset:0;z-index:-1;background:var(--bg);pointer-events:none;opacity:0}
+#cust{position:fixed;top:70px;right:16px;z-index:7;width:340px;max-width:calc(100vw - 32px);background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;box-shadow:0 20px 60px #0006;display:flex;flex-direction:column;gap:10px}
+#sw{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.swt{height:46px;border-radius:10px;border:2px solid var(--line);cursor:pointer;background-color:var(--bg);background-size:cover;background-position:center;display:flex;align-items:flex-end;justify-content:center;font-size:10px;padding-bottom:2px;text-shadow:0 1px 2px #0008;color:#fff}
+.swt.on{border-color:var(--ac)}
+#cust label{display:flex;gap:10px;align-items:center;font-size:13px;color:var(--mut)}#cust label input[type=range]{flex:1;accent-color:var(--ac);width:auto;padding:0}
+.crow{display:flex;gap:8px;flex-wrap:wrap}
+.card{position:relative;overflow:hidden}.card::after{content:"";position:absolute;inset:0;background:radial-gradient(170px circle at var(--mx,50%) var(--my,0),rgba(255,255,255,.17),transparent 65%);opacity:0;transition:opacity .2s;pointer-events:none}.card:hover::after{opacity:1}
+.ico img,.ico span{position:relative;z-index:1}
+body.glass .card{background:var(--gbg);-webkit-backdrop-filter:blur(16px) saturate(170%);backdrop-filter:blur(16px) saturate(170%);border-color:var(--gline);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),inset 0 -1px 0 rgba(255,255,255,.05),0 10px 30px rgba(0,0,0,.2)}
+body.glass .ico{position:relative;overflow:hidden;background:linear-gradient(145deg,rgba(255,255,255,.32),rgba(255,255,255,.07));border:1px solid rgba(255,255,255,.35);box-shadow:inset 0 1px 1px rgba(255,255,255,.6),inset 0 -8px 14px rgba(255,255,255,.07),0 6px 16px rgba(0,0,0,.22);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+body.glass .ico::before{content:"";position:absolute;left:-15%;top:-35%;width:130%;height:75%;border-radius:50%;background:radial-gradient(ellipse at 30% 0%,rgba(255,255,255,.7),rgba(255,255,255,0) 70%);pointer-events:none}
+body.glass header{background:var(--gbg);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border-color:var(--gline)}
+body.glass .tab,body.glass #q{background:var(--gbg);border-color:var(--gline);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}body.glass .tab.on{background:var(--ac)}
+.srow{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:10px 12px;border-bottom:1px solid var(--line)}
+.sinfo{display:flex;flex-direction:column;gap:2px;min-width:0}.sinfo b,.sp{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sbtn{display:flex;gap:6px;flex:none}.sbtn button{padding:4px 10px;font-size:12px}.hs{word-break:break-all;color:var(--ac)}
+#sst{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style>
+<div id="bg"></div><div id="bgdim"></div>
 <header><h1><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiPjxkZWZzPjxsaW5lYXJHcmFkaWVudCBpZD0iYiIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzZjOGNmZiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzJiMmQ3YSIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJkIiB4MT0iMCIgeTE9IjAiIHgyPSIwIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZmIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZGZlNWZmIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3Qgd2lkdGg9IjEwMjQiIGhlaWdodD0iMTAyNCIgcng9IjIzMCIgZmlsbD0idXJsKCNiKSIvPjxjaXJjbGUgY3g9IjUxMiIgY3k9IjUxMiIgcj0iMzMwIiBmaWxsPSJ1cmwoI2QpIi8+PGNpcmNsZSBjeD0iNTEyIiBjeT0iNTEyIiByPSIyNTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2M5ZDNmZiIgc3Ryb2tlLXdpZHRoPSIxMiIvPjxwYXRoIGQ9Ik00ODAgMzE4SDU0NFY1MDhINjUyTDUxMiA2NzIgMzcyIDUwOEg0ODBaIiBmaWxsPSIjNGM2ZmZmIiBzdHJva2U9IiM0YzZmZmYiIHN0cm9rZS13aWR0aD0iMzYiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4=" width="30" height="30" alt="" style="vertical-align:-7px;margin-right:9px">ISO <span>Grabber</span></h1>
-<div class="dest">Save to<input id="dest"><button class="g" id="pick">Browse…</button></div><button class="g" id="music">♪ Play music</button><button class="g" id="theme"></button></header>
-<div id="upd" hidden></div><div style="padding:16px 28px 0"><input id="q" placeholder="Search distros... (just start typing)" autocomplete="off" style="width:100%;max-width:440px"></div><div id="tabs"></div><div class="grid" id="grid"></div>
-<div id="m" onclick="if(event.target==this)closeM()"><div class="m" id="mc"></div></div><div id="jobs"></div><div id="mp" style="display:none"><div class="mrow"><b id="mname">♪ No track loaded</b></div><div class="mrow"><span>Volume</span><input id="vol" type="range" min="0" max="100"><button class="g tbtn" id="mpick" style="padding:4px 10px;font-size:12px">Choose file…</button></div><input id="mfile" type="file" accept="audio/*" hidden><small id="mnote"></small><audio id="au" loop preload="none"></audio></div>
+<div class="dest">Save to<input id="dest"><button class="g" id="pick">Browse…</button></div><button class="g" id="music">♪ Play music</button><button class="g" id="abtn">Appearance</button><button class="g" id="theme"></button></header>
+<div id="upd" hidden></div><div style="padding:16px 28px 0;display:flex;gap:10px;flex-wrap:wrap;align-items:center"><input id="q" placeholder="Search distros... (just start typing)" autocomplete="off" style="flex:1;min-width:220px;max-width:440px;width:auto"><button class="g" id="rnd">Random ISO</button><button class="g" id="scanbtn">Find ISOs on this PC</button></div><div id="tabs"></div><div class="grid" id="grid"></div>
+<div id="m" onclick="if(event.target==this)closeM()"><div class="m" id="mc"></div></div><div id="cust" hidden><b>Background</b><div id="sw"></div>
+<div class="crow"><button class="g" id="bgpick">Choose image…</button><button class="g" id="bgrm">Remove image</button><input id="bgfile" type="file" accept="image/*" hidden></div>
+<label>Dim <input id="dim" type="range" min="0" max="80"></label><label>Blur <input id="blur" type="range" min="0" max="20"></label>
+<label><input id="glass" type="checkbox"> Liquid glass finish</label><small id="bgnote" class="mut"></small></div>
+<div id="jobs"></div><div id="mp" style="display:none"><div class="mrow"><b id="mname">♪ No track loaded</b></div><div class="mrow"><span>Volume</span><input id="vol" type="range" min="0" max="100"><button class="g tbtn" id="mpick" style="padding:4px 10px;font-size:12px">Choose file…</button></div><input id="mfile" type="file" accept="audio/*" hidden><small id="mnote"></small><audio id="au" loop preload="none"></audio></div>
 <script>
 const $=s=>document.querySelector(s),api=(p,o)=>fetch(p,o).then(r=>r.json()),H={'X-ISO':'1','Content-Type':'application/json'};
 const CATS=['All','Linux','Gaming','Security','Server / BSD','Windows','Modified','Retro (IA)'];
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let D,cat='All',cur,F=[],ident='',theme=localStorage.theme||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');
-const ico=e=>`<div class="ico">${e.icon?`<img src="https://cdn.simpleicons.org/${e.icon}${theme=='dark'?'/white':''}" alt="" onerror="this.parentNode.textContent='${e.name[0]}'">`:e.name[0]}</div>`;
-async function init(){D=await api('/api/catalog');$('#dest').value=localStorage.dest||D.dest;
- $('#dest').onchange=()=>localStorage.dest=$('#dest').value;
- $('#pick').onclick=async()=>{const r=await api('/api/pick',{headers:H});if(r.path){$('#dest').value=r.path;localStorage.dest=r.path;if(cur)acts()}};
- $('#theme').onclick=()=>setTheme(theme=='dark'?'light':'dark');setTheme(theme);setInterval(poll,800);$('#q').oninput=render;checkUpdate()}
-function setTheme(t){theme=t;localStorage.theme=t;document.documentElement.dataset.theme=t;$('#theme').textContent=t=='dark'?'Light mode':'Dark mode';if(D){render();if(cur&&$('.top .ico'))$('.top .ico').outerHTML=ico(cur)}}
+let S={};
+const sset=o=>{Object.assign(S,o);fetch('/api/settings',{method:'POST',headers:H,body:JSON.stringify(o)}).catch(()=>{})},post=(p,b)=>api(p,{method:'POST',headers:H,body:JSON.stringify(b)});
+const human=n=>{n=+n;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<4){n/=1024;i++}return (i?n.toFixed(1):n)+' '+u[i]};
+const g3=(a,b,c)=>`radial-gradient(900px 600px at 10% 0%,${a},transparent 60%),radial-gradient(800px 600px at 90% 15%,${b},transparent 60%),radial-gradient(1000px 700px at 50% 110%,${c},transparent 60%)`;
+const PRE={aurora:g3('rgba(0,230,160,.4)','rgba(130,90,255,.42)','rgba(0,150,255,.3)'),sunset:g3('rgba(255,140,60,.42)','rgba(255,70,140,.4)','rgba(120,60,200,.36)'),ocean:g3('rgba(0,170,255,.4)','rgba(0,90,200,.42)','rgba(0,220,200,.28)'),nebula:g3('rgba(220,60,255,.4)','rgba(60,90,255,.42)','rgba(255,90,160,.28)'),forest:g3('rgba(40,200,110,.34)','rgba(10,120,90,.4)','rgba(200,220,80,.2)'),mono:'linear-gradient(160deg,rgba(255,255,255,.1),rgba(0,0,0,.4))'};
+const ico=e=>`<div class="ico">${e.icon?`<img src="https://cdn.simpleicons.org/${e.icon}${theme=='dark'?'/white':''}" alt="" onerror="this.outerHTML='<span>${e.name[0]}</span>'">`:`<span>${e.name[0]}</span>`}</div>`;
+async function init(){D=await api('/api/catalog');S=D.settings||{};if(S.theme)theme=S.theme;$('#dest').value=S.dest||D.dest;$('#vol').value=mvol();
+ $('#dest').onchange=()=>sset({dest:$('#dest').value});
+ $('#pick').onclick=async()=>{const r=await api('/api/pick',{headers:H});if(r.path){$('#dest').value=r.path;sset({dest:r.path});if(cur)acts()}};
+ $('#theme').onclick=()=>setTheme(theme=='dark'?'light':'dark');setTheme(theme,false);setInterval(poll,800);$('#q').oninput=render;
+ $('#rnd').onclick=randomOS;$('#scanbtn').onclick=openScan;$('#abtn').onclick=e=>{e.stopPropagation();$('#cust').hidden=!$('#cust').hidden};
+ initAppearance();applyBg();checkUpdate();
+ $('#grid').addEventListener('mousemove',e=>{const c=e.target.closest('.card');if(c){const r=c.getBoundingClientRect();c.style.setProperty('--mx',(e.clientX-r.left)+'px');c.style.setProperty('--my',(e.clientY-r.top)+'px')}});
+ document.addEventListener('click',e=>{if(!$('#cust').hidden&&!e.target.closest('#cust')&&e.target.id!='abtn')$('#cust').hidden=true})}
+function setTheme(t,save=true){theme=t;try{localStorage.theme=t}catch(e){}if(save)sset({theme:t});document.documentElement.dataset.theme=t;$('#theme').textContent=t=='dark'?'Light mode':'Dark mode';if(D){render();if(cur&&$('.top .ico'))$('.top .ico').outerHTML=ico(cur)}}
+function initAppearance(){$('#sw').innerHTML=['default',...Object.keys(PRE),'custom'].map(k=>`<div class="swt" data-k="${k}" style="${PRE[k]?'background-image:'+PRE[k]:''}">${k=='default'?'Default':k=='custom'?'Image':k}</div>`).join('');
+ $('#sw').onclick=e=>{const t=e.target.closest('.swt');if(!t)return;const k=t.dataset.k;if(k=='custom'&&S.bg!='custom'){$('#bgfile').click();return}sset({bg:k});applyBg()};
+ $('#bgpick').onclick=()=>$('#bgfile').click();
+ $('#bgrm').onclick=async()=>{const r=await post('/api/bg/clear',{});S=r.settings||S;applyBg()};
+ $('#bgfile').onchange=async function(){const f=this.files[0];this.value='';if(!f)return;$('#bgnote').textContent='Preparing image…';
+  try{const r=await api('/api/bg',{method:'POST',headers:{'X-ISO':'1','Content-Type':'application/octet-stream'},body:await prepImg(f)});if(r.error)throw new Error(r.error);S=r.settings;$('#bgnote').textContent='';applyBg()}catch(e){$('#bgnote').textContent='Could not use that image: '+e.message}};
+ $('#dim').oninput=function(){sset({dim:+this.value});applyBg()};$('#blur').oninput=function(){sset({blur:+this.value});applyBg()};
+ $('#glass').onchange=function(){sset({glass:this.checked});applyBg()}}
+async function prepImg(f){if(f.size>15e6&&f.type=='image/gif')throw new Error('GIF is too large (max 15 MB)');if(f.type=='image/gif')return f;const bm=await createImageBitmap(f),k=Math.min(1,2560/Math.max(bm.width,bm.height)),c=document.createElement('canvas');c.width=Math.round(bm.width*k);c.height=Math.round(bm.height*k);c.getContext('2d').drawImage(bm,0,0,c.width,c.height);return new Promise(r=>c.toBlob(r,'image/jpeg',.88))}
+function applyBg(){const k=S.bg||'default',css=k=='custom'?`url(/bg?v=${S.bgv||0})`:(PRE[k]||''),el=$('#bg'),dim=S.dim??(k=='custom'?25:0);
+ el.style.backgroundImage=css;el.style.display=css?'block':'none';el.style.filter=k=='custom'?`blur(${S.blur||0}px)`:'none';$('#bgdim').style.opacity=css?dim/100:0;
+ document.body.classList.toggle('glass',!!css&&S.glass!==false);
+ $('#dim').value=dim;$('#blur').value=S.blur||0;$('#blur').disabled=k!='custom';$('#glass').checked=S.glass!==false;
+ document.querySelectorAll('.swt').forEach(s=>s.classList.toggle('on',s.dataset.k==k));
+ const cs=document.querySelector('.swt[data-k=custom]');if(cs&&S.bgv)cs.style.backgroundImage=`url(/bg?v=${S.bgv})`}
+let rolled=null;
+function randomOS(){const L=visible(),P=L.length>1?L.filter(e=>e.id!=rolled):L;if(!P.length)return;const e=P[Math.floor(Math.random()*P.length)];rolled=e.id;show(e.id,true)}
+let scanId=null,scanSince=0,scanTimer=null,scanRows=[];
+function openScan(){cur=null;$('#m').style.display='grid';
+ $('#mc').innerHTML=`<div class="top"><h2>Find ISOs on this computer</h2><button class="x" onclick="closeM()">×</button></div>
+ <p class="mut" style="margin:0">Looks for .iso files on your drives. The scan runs on your computer and nothing is uploaded.</p>
+ <div class="crow"><button onclick="startScan('quick')">Quick scan</button><button class="g" onclick="startScan('full')">Full scan (all drives)</button><button class="g" onclick="scanFolder()">Choose folder…</button></div>
+ <small class="mut" id="sst">Quick scan checks Downloads, Desktop, Documents, Videos and your Save to folder.</small><div id="slist" class="list" style="max-height:340px"></div>`;
+ $('#slist').onclick=async e=>{const b=e.target.closest('button[data-a]');if(!b)return;const row=b.closest('.srow'),p=row.dataset.p,a=b.dataset.a;
+  if(a=='show')post('/api/reveal',{path:p});
+  if(a=='copy'){try{await navigator.clipboard.writeText(p)}catch(e){}b.textContent='Copied';setTimeout(()=>b.textContent='Copy path',1200)}
+  if(a=='hash'){const hs=row.querySelector('.hs');hs.textContent='Hashing…';const r=await post('/api/hash',{path:p});if(r.error){hs.textContent=r.error;return}
+   const t=setInterval(async()=>{const x=await api('/api/hash?id='+r.hash);hs.textContent=x.error?x.error:x.sha256?'SHA-256: '+x.sha256:`Hashing… ${x.total?Math.floor(x.done*100/x.total):0}%`;if(x.error||x.sha256)clearInterval(t)},500)}}}
+async function startScan(mode,path){stopScan();scanRows=[];scanSince=0;$('#slist').innerHTML='';$('#sst').textContent='Starting…';
+ const r=await post('/api/scan',{mode,path,dest:$('#dest').value});if(r.error){$('#sst').textContent=r.error;return}scanId=r.scan;pollScan()}
+async function scanFolder(){const r=await api('/api/pick',{headers:H});if(r.path)startScan('folder',r.path)}
+function addRows(a){$('#slist').insertAdjacentHTML('beforeend',a.map(f=>`<div class="srow" data-p="${esc(f.path)}"><div class="sinfo"><b>${esc(f.name)}</b><small class="mut sp">${esc(f.path)}</small><small class="mut">${human(f.size)} · ${new Date(f.mtime*1000).toLocaleDateString()}</small><small class="hs"></small></div><div class="sbtn"><button class="g" data-a="show">Show</button><button class="g" data-a="hash">SHA-256</button><button class="g" data-a="copy">Copy path</button></div></div>`).join(''))}
+async function pollScan(){const id=scanId;if(!id)return;let r;try{r=await api(`/api/scan?id=${id}&since=${scanSince}`)}catch(e){return}if(id!==scanId)return;
+ scanSince+=r.found.length;scanRows.push(...r.found);addRows(r.found);
+ $('#sst').textContent=(r.running?`Scanning… ${r.dirs.toLocaleString()} folders · `:`Done · ${r.dirs.toLocaleString()} folders · `)+`${scanRows.length} ISO${scanRows.length==1?'':'s'} found`+(r.capped?' (stopped at 1000)':'')+(r.running&&r.current?' · '+r.current:'')+(r.error?' · '+r.error:'');
+ if(r.running)scanTimer=setTimeout(pollScan,400);else{scanRows.sort((a,b)=>b.mtime-a.mtime);$('#slist').innerHTML=scanRows.length?'':'<div class="row mut">No ISO files found.</div>';addRows(scanRows)}}
+function stopScan(){clearTimeout(scanTimer);if(scanId)post('/api/scan/cancel',{id:scanId}).catch(()=>{});scanId=null}
+function visible(){const q=$('#q').value.trim().toLowerCase();return D.catalog.filter(e=>q?(e.name+' '+e.cat+' '+e.desc).toLowerCase().includes(q):(cat=='All'||e.cat==cat))}
 function render(){$('#tabs').innerHTML=CATS.map(c=>`<button class="tab ${c==cat?'on':''}" onclick="cat='${c}';render()">${c}</button>`).join('');
- const q=$('#q').value.trim().toLowerCase(),L=D.catalog.filter(e=>q?(e.name+' '+e.cat+' '+e.desc).toLowerCase().includes(q):(cat=='All'||e.cat==cat));
+ const L=visible();
  $('#grid').innerHTML=L.length?L.map(e=>`<div class="card" onclick="show('${e.id}')">${ico(e)}<b>${e.name}</b><small>${e.cat}${e.variants?' · '+e.variants.length+' editions':''}</small></div>`).join(''):'<p class="mut">No matches. Try another word.</p>'}
-function closeM(){$('#m').style.display='none';cur=null}
-function show(id){cur=D.catalog.find(e=>e.id==id);$('#m').style.display='grid';
- $('#mc').innerHTML=`<div class="top">${ico(cur)}<div><h2>${cur.name}</h2><small>${cur.cat}</small></div><button class="x" onclick="closeM()">×</button></div>
+function closeM(){$('#m').style.display='none';cur=null;stopScan()}
+function show(id,rand){cur=D.catalog.find(e=>e.id==id);$('#m').style.display='grid';
+ $('#mc').innerHTML=`<div class="top">${ico(cur)}<div><h2>${cur.name}</h2><small>${cur.cat}</small></div>${rand?'<button class="g" style="margin-left:auto" onclick="randomOS()">Roll again</button>':''}<button class="x" onclick="closeM()">×</button></div>
  <p id="ex" style="margin:0;line-height:1.5">${cur.desc}</p><div class="shots" id="shots"></div><small class="mut">Images: Wikipedia / Wikimedia Commons</small><div id="act"></div>`;
  acts();shots()}
 function acts(){const e=cur,old=$('#var')?$('#var').value:null;$('#act').innerHTML=e.type=='page'?`<a class="btn" target="_blank" rel="noopener" href="${e.url}">Open official download page</a>`
@@ -504,12 +816,12 @@ async function checkUpdate(){try{const r=await api('https://api.github.com/repos
  for(let i=0;i<3;i++){const x=a[i]||0,y=b[i]||0;if(x!=y){newer=x>y;break}}
  if(newer&&r.html_url){const u=$('#upd');u.innerHTML=`<span>A new version is available: <b>${esc(r.tag_name)}</b> (you have v${esc(D.version)}).</span><a href="${esc(r.html_url)}" target="_blank" rel="noopener">Open the Releases page</a><button id="updx" title="Dismiss">\u00d7</button>`;u.hidden=false;$('#updx').onclick=()=>u.hidden=true}}catch(e){}}
 addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;
- if(e.key==='Escape'){if($('#m').style.display=='grid')closeM();else if($('#q').value){$('#q').value='';render()}return}
+ if(e.key==='Escape'){if(!$('#cust').hidden)$('#cust').hidden=true;else if($('#m').style.display=='grid')closeM();else if($('#q').value){$('#q').value='';render()}return}
  const t=e.target.tagName;if(t==='INPUT'||t==='SELECT'||t==='TEXTAREA'||$('#m').style.display=='grid')return;
  if(e.key==='/'||e.key.length===1){$('#q').focus();if(e.key==='/')e.preventDefault()}});
 // ---- background music: your own audio file (played locally, never uploaded) ----
 var MUSIC_URL="/music",au=document.getElementById('au'),mpOn=false,loaded=false,g=function(i){return document.getElementById(i)};
-function mvol(){var v=40;try{v=+(localStorage.vol||40)}catch(e){}return v}
+function mvol(){return S.vol==null?40:S.vol}
 function setMB(){g('music').textContent=mpOn?'\u266A Pause music':'\u266A Play music'}
 function setSrc(url,name){au.src=url;loaded=true;g('mname').textContent='\u266A '+name;g('mnote').textContent=''}
 function play(){au.volume=mvol()/100;au.play().catch(function(){g('mnote').textContent="Couldn't start playback. Try Choose file."})}
@@ -522,12 +834,15 @@ async function music(){var p=g('mp');
 g('mfile').onchange=function(){var f=this.files[0];if(!f)return;setSrc(URL.createObjectURL(f),f.name);if(mpOn)play()};
 g('mpick').onclick=function(){g('mfile').click()};
 g('music').onclick=music;g('vol').value=mvol();
-g('vol').oninput=function(){try{localStorage.vol=this.value}catch(e){}au.volume=this.value/100};
+g('vol').oninput=function(){sset({vol:+this.value});au.volume=this.value/100};
 init();
 </script></html>"""
 
 if __name__ == "__main__":
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    try:  # a fixed port keeps the browser's saved state stable between launches
+        srv = ThreadingHTTPServer(("127.0.0.1", 47615), H)
+    except OSError:
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
     url = f"http://127.0.0.1:{srv.server_port}/"
     if sys.stdout:
         print("ISO Grabber running at", url, "(Ctrl+C to quit)")
@@ -535,7 +850,9 @@ if __name__ == "__main__":
     def watchdog():  # quit shortly after the browser tab is closed (and no download is running)
         while True:
             time.sleep(10)
-            if time.time() - LAST[0] > 120 and not any(j.get("run") for j in JOBS.values()):
+            busy = (any(j.get("run") for j in JOBS.values()) or any(s["running"] for s in SCANS.values())
+                    or any(h["running"] for h in HASHES.values()))
+            if time.time() - LAST[0] > 120 and not busy:
                 os._exit(0)
     threading.Thread(target=watchdog, daemon=True).start()
     webbrowser.open(url)
